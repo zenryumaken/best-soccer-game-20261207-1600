@@ -91,8 +91,10 @@ export function passBall(passer, teammates, ball) {
 export function shootAtGoal(shooter, ball, targetGoalX) {
   const p = CONFIG.pitch;
   const cy = p.y + p.h / 2;
-  // Aim at a corner of the goal, away from the keeper.
-  const aimY = cy + (shooter.y < cy ? -52 : 52);
+  // Aim at the far corner from the shooter: the keeper mirrors the ball
+  // carrier (it tracks the ball's line), so the corner on the shooter's own
+  // side is the one the keeper already covers — the far corner is the open one.
+  const aimY = cy + (shooter.y < cy ? 52 : -52);
   const dx = targetGoalX - shooter.x, dy = aimY - shooter.y;
   const dist = Math.hypot(dx, dy);
   shooter.stamina = Math.max(0, shooter.stamina - CONFIG.staminaShootCost);
@@ -123,10 +125,47 @@ export function guardGoal(keeper, ball, dt) {
   const p = CONFIG.pitch;
   const goalX = keeper.isHome ? p.x + 8 : p.x + p.w - 8;
   const cy = p.y + p.h / 2;
-  const targetY = cy + Math.max(-70, Math.min(70, (ball.y - cy) * 0.45));
-  movePlayerToward(keeper, goalX, targetY, dt, false);
-  // Keeper dives at a close, fast ball.
-  if (ball.owner === null && Math.hypot(ball.x - keeper.x, ball.y - keeper.y) < 46 && Math.hypot(ball.vx, ball.vy) > 300) {
-    ball.vx *= -0.35; ball.vy += (ball.y < keeper.y ? -160 : 160); ball.vz = 120;
+  const speed = Math.hypot(ball.vx, ball.vy);
+  // A shot is coming at this keeper's goal: a free ball, fast, travelling
+  // goalwards. The keeper reacts to the ball it can see — it chases the
+  // ball's current line, it does not know where the shot will end up — so a
+  // hard, well-placed shot beats it, while a shot from distance gives it
+  // time to get across and make the save.
+  const towardGoal = keeper.isHome ? ball.vx < -50 : ball.vx > 50;
+  if (ball.owner === null && towardGoal && speed > 300) {
+    const timeToLine = Math.abs((goalX - ball.x) / ball.vx);
+    const crossY = ball.y + ball.vy * timeToLine;
+    if (Math.abs(crossY - cy) < 90) {
+      diveToward(keeper, goalX, ball.y, dt);
+      // The save: the ball reaches the keeper's gloves while still low enough
+      // to count as a goal. One decisive parry, back up the pitch — and because
+      // the ball is now travelling away from the goal, this cannot re-trigger.
+      const d = Math.hypot(ball.x - keeper.x, ball.y - keeper.y);
+      if (d < CONFIG.playerRadius + CONFIG.ballRadius && ball.z < 60) {
+        const out = keeper.isHome ? 1 : -1;
+        ball.vx = out * (320 + speed * 0.35);
+        ball.vy = (ball.y < cy ? -140 : 140) + ball.vy * 0.2;
+        ball.vz = 150;
+        ball.lastTouch = keeper;
+      }
+      return;
+    }
   }
+  // No shot on target: shuffle along the line, tracking the ball.
+  const targetY = cy + Math.max(-78, Math.min(78, (ball.y - cy) * 0.6));
+  movePlayerToward(keeper, goalX, targetY, dt, false);
+}
+
+// A dive burst: far faster than the keeper's normal shuffle, so the keeper
+// can chase a shot's line — but only as fast as the ball lets it.
+function diveToward(keeper, tx, ty, dt) {
+  const dx = tx - keeper.x, dy = ty - keeper.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 2) { keeper.vx = 0; keeper.vy = 0; return; }
+  const sp = 240;
+  const step = Math.min(dist, sp * dt);
+  keeper.vx = (dx / dist) * sp; keeper.vy = (dy / dist) * sp;
+  keeper.x += (dx / dist) * step; keeper.y += (dy / dist) * step;
+  keeper.facing = Math.atan2(dy, dx);
+  clampToPitch(keeper);
 }
